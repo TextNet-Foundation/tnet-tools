@@ -3,6 +3,18 @@
 All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **Lua 5.4 replaced by LuaJIT.** Lua scripts now run on LuaJIT (the Lua 5.1
+  dialect), bundled into the binaries (`vendored`); the system `liblua5.4` is
+  no longer needed at build or run time. Building needs a C compiler and
+  `make`. Breaking for script authors: no `utf8` library, no `//` or bitwise
+  operators, no separate integer type (all numbers are doubles),
+  `load`/`loadstring` semantics are 5.1, and `getfenv`, `setfenv` and
+  `string.dump` are no longer available. `coroutine` remains available.
+
 ## [2.1.0] - 2026-11-28
 
 Changes since [v1.0].

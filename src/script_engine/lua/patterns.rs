@@ -103,5 +103,8 @@ pub fn restrict_patterns(lua: &Lua) -> Result<(), String> {
 			.map_err(inner)?;
 		string.set(*name, wrapper).map_err(inner)?;
 	}
+
+	// `string.dump` есть только в Lua 5.1 (LuaJIT); в 5.4 его нет, убираем для паритета.
+	string.set("dump", Value::Nil).map_err(inner)?;
 	Ok(())
 }

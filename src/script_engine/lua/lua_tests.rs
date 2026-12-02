@@ -92,10 +92,17 @@ fn dangerous_globals_are_unavailable() {
 		"io.open('/etc/passwd')",
 		"require('os')",
 		"load('return 1')()",
+		"loadstring('return 1')()",
 		"dofile('/etc/passwd')",
 		"loadfile('/etc/passwd')",
 		"collectgarbage()",
 		"debug.getinfo(1)",
+		"getfenv(1)",
+		"setfenv(1, {})",
+		"string.dump(function() end)",
+		"jit.off()",
+		"ffi.new('int')",
+		"utf8.len('x')",
 	] {
 		let src = format!("function handle(r) {expr} return ok('x') end");
 		assert!(run(&tmp, &src).is_err(), "{expr}");
@@ -107,6 +114,17 @@ fn safe_os_helpers_exist() {
 	let tmp = TempRoot::new();
 	let src = "function handle(r) return ok(type(os.time()) .. type(os.clock())) end";
 	assert_eq!(body_of(run(&tmp, src)), "numbernumber");
+}
+
+#[test]
+fn coroutines_are_available() {
+	let tmp = TempRoot::new();
+	let src = "function handle(r)
+		local co = coroutine.create(function() return 'co-ok' end)
+		local okv, v = coroutine.resume(co)
+		return ok(tostring(okv) .. v)
+	end";
+	assert_eq!(body_of(run(&tmp, src)), "trueco-ok");
 }
 
 #[test]
