@@ -8,6 +8,8 @@ const HOOK_INSTRUCTIONS: u32 = 1_000;
 const STD_ERROR_KEY: &str = "tnet_std_error";
 
 /// Глобалы базовой библиотеки, дающие доступ к файловой системе, загрузке кода и GC.
+/// `getfenv`/`setfenv` есть только в диалекте Lua 5.1 (LuaJIT) и не нужны в 5.4,
+/// поэтому убираются для паритета песочницы.
 const REMOVED_GLOBALS: &[&str] = &[
 	"dofile",
 	"loadfile",
@@ -15,15 +17,20 @@ const REMOVED_GLOBALS: &[&str] = &[
 	"loadstring",
 	"require",
 	"collectgarbage",
+	"getfenv",
+	"setfenv",
 ];
 
 fn rt(e: impl ToString) -> mlua::Error {
 	mlua::Error::RuntimeError(e.to_string())
 }
 
-/// Создаёт Lua без io/os/package/debug, с лимитом памяти и дедлайном.
+/// Создаёт LuaJIT без io/os/package/debug/jit/ffi, с лимитом памяти и дедлайном.
+///
+/// Библиотеки `utf8` и `coroutine` в LuaJIT (диалект Lua 5.1) как отдельные
+/// StdLib-флаги mlua недоступны, поэтому скриптам они не выдаются.
 pub fn new_sandboxed(limits: &ScriptLimits) -> Result<Lua, String> {
-	let libs = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::COROUTINE;
+	let libs = StdLib::TABLE | StdLib::STRING | StdLib::MATH;
 	let lua = Lua::new_with(libs, LuaOptions::default()).map_err(|e| e.to_string())?;
 
 	lua.set_memory_limit(limits.memory_bytes)

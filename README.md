@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/version-2.1.0-brightgreen" alt="Version 2.1.0">
   <img src="https://img.shields.io/badge/rust-1.89%2B-orange" alt="Rust 1.89+">
   <img src="https://img.shields.io/badge/transport-TCP%20%7C%20TLS%20%7C%20SSH-blue" alt="TCP, TLS, SSH">
-  <img src="https://img.shields.io/badge/scripting-Lua%20%7C%20Rhai-yellow" alt="Lua and Rhai">
+  <img src="https://img.shields.io/badge/scripting-LuaJIT%20%7C%20Rhai-yellow" alt="LuaJIT and Rhai">
   <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-red" alt="GPL-3.0-or-later">
 </p>
 
@@ -38,10 +38,9 @@ and SSH on one port.
 
 ## Quick start
 
-Requirements: Rust 1.89+, a C compiler, `pkg-config` and the Lua 5.4
-development files (on Debian and Ubuntu: `build-essential pkg-config
-liblua5.4-dev`). Lua is **not** bundled: the TMUTP and TBIP servers link to the
-system `liblua5.4`, so the machine that runs them needs it too.
+Requirements: Rust 1.89+, a C compiler and `make` (on Debian and Ubuntu:
+`build-essential`). LuaJIT is bundled (`vendored`) into the TMUTP and TBIP
+binaries, so no system Lua library is needed at build or run time.
 
 ```bash
 cargo build --release
@@ -414,11 +413,14 @@ configured script suffix. Reading is not restricted like
 
 - Both engines: `scripting.timeout_ms`, `scripting.max_concurrent`,
   `scripting.queue_timeout_ms`. A script file may be up to 1 MiB.
-- Lua: only the base functions, `table`, `string`, `math`, `utf8`, `coroutine`,
-  `os.time` and `os.clock`. There is no `io`, `require`, `package`, `load`,
-  `loadfile`, `dofile`, `debug` or `collectgarbage`. Memory is limited by
-  `scripting.memory_limit_mb`. `string.find`, `match`, `gmatch` and `gsub` limit
-  the subject to 1 MiB, the pattern to 256 bytes and 16 quantifiers.
+- Lua scripts run on **LuaJIT** (the Lua 5.1 dialect): only the base functions,
+  `table`, `string`, `math`, `coroutine`, `os.time` and `os.clock`. There is no
+  `io`, `require`, `package`, `load`, `loadstring`, `loadfile`, `dofile`,
+  `debug`, `collectgarbage`, `jit`, `ffi`, `utf8`, `getfenv`, `setfenv` or
+  `string.dump`, and no `//` or bitwise operators — all numbers are doubles.
+  Memory is limited by `scripting.memory_limit_mb`. `string.find`, `match`,
+  `gmatch` and `gsub` limit the subject to 1 MiB, the pattern to 256 bytes and
+  16 quantifiers.
 - Rhai: no `eval` or `import`; 1,000,000 operations per run, strings up to
   1 MiB, arrays and maps up to 10,000 elements. `memory_limit_mb` does not apply.
 
@@ -545,10 +547,9 @@ GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 ### Быстрый старт
 
-Нужны Rust 1.89+, компилятор C, `pkg-config` и файлы разработки Lua 5.4 (в
-Debian и Ubuntu: `build-essential pkg-config liblua5.4-dev`). Lua **не**
-встроен: серверы TMUTP и TBIP используют системную `liblua5.4`, поэтому она
-нужна и на машине, где они работают. Соберите проект командой
+Нужны Rust 1.89+, компилятор C и `make` (в Debian и Ubuntu:
+`build-essential`). LuaJIT встроен (`vendored`) в бинарники TMUTP и TBIP,
+поэтому системная библиотека Lua не нужна ни при сборке, ни при запуске. Соберите проект командой
 `cargo build --release` и выполните команды из раздела
 [Quick start](#quick-start): они поднимают все три сервера на портах выше 1024
 без сертификатов.
@@ -607,7 +608,10 @@ UTNP/1.0 по открытому TCP).
 `scripting.enabled = true`; формат запроса и ответа, коды статусов и ограничения
 описаны в разделах [Scripting](#scripting) и [Status codes](#status-codes).
 Ограничены время и число одновременных скриптов, память Lua и число операций и
-размеры данных Rhai. В Lua нет `io`, `require` и `load`. Это защита от ошибок:
+размеры данных Rhai. Скрипты Lua выполняются на LuaJIT (диалект Lua 5.1): в них
+нет `io`, `require`, `load`, `jit`, `ffi`, `utf8`, `getfenv`, `setfenv` и
+`string.dump`, а также операторов `//` и побитовых — все числа это double.
+Это защита от ошибок:
 скрипты считаются доверенным кодом владельца сервера, и читать они могут любой
 файл внутри `root`.
 
