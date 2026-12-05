@@ -10,6 +10,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "tests/ssh_lifecycle_tests.rs"]
+mod ssh_lifecycle_tests;
+
 pub struct ChannelBuffer {
 	pub data: Vec<u8>,
 	pub parser: FrameParser,
@@ -25,15 +29,22 @@ pub struct SshHandler<S: Send + Sync + 'static> {
 	pub process: RequestHandler<S>,
 	pub max_body: usize,
 	pub buffers: HashMap<ChannelId, ChannelBuffer>,
+	cancelled: tokio::sync::watch::Sender<()>,
 }
 
 impl<S: Send + Sync + 'static> SshHandler<S> {
-	pub fn new(state: Arc<S>, process: RequestHandler<S>, max_body: usize) -> Self {
+	pub fn new(
+		state: Arc<S>,
+		process: RequestHandler<S>,
+		max_body: usize,
+		cancelled: tokio::sync::watch::Sender<()>,
+	) -> Self {
 		Self {
 			state,
 			process,
 			max_body,
 			buffers: HashMap::new(),
+			cancelled,
 		}
 	}
 }
@@ -111,7 +122,13 @@ impl<S: Send + Sync + 'static> Handler for SshHandler<S> {
 					let request: Vec<u8> = channel_buffer.data.drain(..length).collect();
 					channel_buffer.parser.reset();
 
-					let response = (self.process)(request, self.state.clone()).await;
+					// Closing TCP cannot wake a handler waiting outside network I/O.
+					// Drop that request future when its connection owner disappears.
+					let response = tokio::select! {
+						biased;
+						_ = self.cancelled.closed() => return Err(russh::Error::Disconnect),
+						response = (self.process)(request, self.state.clone()) => response,
+					};
 					session.data(channel, Bytes::from(response))?;
 				}
 				Frame::Incomplete => return Ok(()),

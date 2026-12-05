@@ -200,6 +200,9 @@ where
 			"shutdown grace expired, aborting connections"
 		);
 		tasks.abort_all();
+		// abort_all requests cancellation; join to run transport Drop guards
+		// before the accept loop reports that shutdown has completed.
+		while tasks.join_next().await.is_some() {}
 	}
 
 	Ok(())

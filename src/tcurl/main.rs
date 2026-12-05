@@ -106,7 +106,7 @@ async fn main() -> anyhow::Result<ExitCode> {
 	} else {
 		let utnp_port = target.utnp_port.unwrap_or(args.utnp_port);
 
-		println!(
+		eprintln!(
 			"Resolving {} through UTNP at {}:{}",
 			target.protocol.name(),
 			target.host,

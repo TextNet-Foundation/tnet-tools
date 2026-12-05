@@ -6,22 +6,25 @@ use anyhow::Result;
 use std::io::ErrorKind;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
-async fn respond(request: &[u8], state: &AppState, secure_transport: bool) -> Vec<u8> {
-	if state.require_secure && !secure_transport {
-		return make_error_response(
-			REQUIRE_SECURE,
-			"55 Require secure",
-			"This server requires an encrypted transport",
-		);
-	}
-
-	process_request(request, state).await
-}
+#[cfg(test)]
+#[path = "stream_tests.rs"]
+mod secure_close_tests;
 
 pub async fn serve_stream<S>(mut stream: S, state: AppState, secure_transport: bool) -> Result<()>
 where
 	S: AsyncRead + AsyncWrite + Unpin,
 {
+	if state.require_secure && !secure_transport {
+		let response = make_error_response(
+			REQUIRE_SECURE,
+			"55 Require secure",
+			"This server requires an encrypted transport",
+		);
+		write_response(&mut stream, &response).await?;
+		stream.shutdown().await?;
+		return Ok(());
+	}
+
 	let mut buffer: Vec<u8> = Vec::new();
 	let mut parser = FrameParser::new(state.max_body);
 	let mut chunk = [0u8; 16 * 1024];
@@ -35,7 +38,7 @@ where
 					let request: Vec<u8> = buffer.drain(..length).collect();
 					parser.reset();
 
-					let response = respond(&request, &state, secure_transport).await;
+					let response = process_request(&request, &state).await;
 					write_response(&mut stream, &response).await?;
 				}
 				Frame::Incomplete => break,

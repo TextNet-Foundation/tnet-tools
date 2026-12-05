@@ -113,7 +113,6 @@ impl ScriptEngine for RhaiEngine {
 		helpers::register_helpers(&mut engine, &self.sandbox);
 
 		let ast = engine.compile(&*script).map_err(|e| e.to_string())?;
-		engine.run_ast(&ast).map_err(|e| e.to_string())?;
 
 		let mut scope = Scope::new();
 		let result: Dynamic = engine

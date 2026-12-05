@@ -28,25 +28,25 @@ where
 	let mut chunk = [0u8; 4096];
 
 	loop {
-		loop {
-			match framer.poll(&buffer) {
-				FrameStatus::Complete(length) => {
-					let frame: Vec<u8> = buffer.drain(..length).collect();
-					framer.reset();
+		match framer.poll(&buffer) {
+			FrameStatus::Complete(length) => {
+				let frame: Vec<u8> = buffer.drain(..length).collect();
+				framer.reset();
 
-					let response = protocol::process_request(&frame, &state);
-					write_response(&mut stream, &response).await?;
-				}
-				FrameStatus::Incomplete => break,
-				FrameStatus::Invalid(reason) => {
-					tracing::debug!(reason, "rejecting malformed request");
+				let response = protocol::process_request(&frame, &state);
+				write_response(&mut stream, &response).await?;
+				stream.shutdown().await?;
+				return Ok(());
+			}
+			FrameStatus::Incomplete => {}
+			FrameStatus::Invalid(reason) => {
+				tracing::debug!(reason, "rejecting malformed request");
 
-					let response = protocol::error_response("2.0", reason);
-					write_response(&mut stream, &response).await?;
-					let _ = stream.shutdown().await;
+				let response = protocol::error_response("2.0", reason);
+				write_response(&mut stream, &response).await?;
+				let _ = stream.shutdown().await;
 
-					return Ok(());
-				}
+				return Ok(());
 			}
 		}
 
