@@ -5,6 +5,30 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `tcurl` writes UTNP lookup messages to stderr, keeping redirected stdout
+  free of diagnostic text, including when `--output` is used.
+- `utnp-server` closes TCP/TLS connections after the first complete response
+  and sends EOF and Close on SSH channels, so clients need not wait for a
+  timeout or half-close their sending side to finish reading the response.
+- Rhai scripts execute top-level statements once per request instead of twice;
+  `handle` retains access to initialized global constants.
+- `SingleFlight` removes its entry when the last participant finishes or is
+  cancelled, preserving the shared computation for live waiters and retries
+  after initialization fails or is cancelled.
+- TMUTP and TBIP enforce `require_secure` before reading the request body,
+  write status `55` and shut down the connection. Protocol v2 permits the
+  security policy check before framing and version validation.
+- SSH connection deadlines and forced server shutdown now invoke
+  `shutdown(Both)` through a socket guard before releasing admission slots,
+  signal cancellation to asynchronous TMUTP/TBIP request callbacks, and drain
+  the outer connection `JoinSet` after `abort_all`.
+  Internal russh tasks are not directly aborted or joined; shutdown return
+  does not guarantee that all their futures have been destroyed. Cancellation
+  is cooperative, already-running blocking work is not interrupted, and
+  unexpected OS socket-shutdown failures are logged.
+
 ### Changed
 
 - **Lua 5.4 replaced by LuaJIT.** Lua scripts now run on LuaJIT (the Lua 5.1

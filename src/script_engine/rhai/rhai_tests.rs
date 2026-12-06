@@ -70,6 +70,30 @@ fn readme_helpers_work() {
 }
 
 #[test]
+fn top_level_effect_runs_once_and_handle_reads_global_state() {
+	let tmp = TempRoot::new();
+	fs::write(tmp.0.join("counter.txt"), "").expect("initialize counter");
+	let result = run(
+		&tmp,
+		r#"
+		write_file("counter.txt", read_file("counter.txt") + "x");
+		const snapshot = read_file("counter.txt");
+		fn handle(r) { ok(global::snapshot) }
+		"#,
+	);
+	assert_eq!(
+		body_of(result),
+		"x",
+		"handle sees the initialized global state"
+	);
+	assert_eq!(
+		fs::read_to_string(tmp.0.join("counter.txt")).expect("read counter"),
+		"x",
+		"top-level side effect runs once"
+	);
+}
+
+#[test]
 fn status_is_validated() {
 	let tmp = TempRoot::new();
 	assert!(run(&tmp, "fn handle(r) { err(65556, \"x\") }").is_err());

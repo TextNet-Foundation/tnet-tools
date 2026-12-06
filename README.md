@@ -21,10 +21,10 @@
 
 ----
 
-**TNet Tools is everything needed to run and browse a TNet node.** A client asks
-the UTNP server where a protocol lives, then talks to the TMUTP server for
-documents or to the TBIP server for files. Every server accepts plain TCP, TLS
-and SSH on one port.
+**TNet Tools provides servers and command-line clients for the TNet network.**
+UTNP discovers service addresses, TMUTP serves TMkUp documents and handles
+forms, and TBIP transfers files. Each server supports plain TCP, TLS and SSH
+on a single port; TLS and SSH must be enabled in its configuration.
 
 | Binary | Conventional port | Purpose |
 |--------|-------------------|---------|
@@ -46,14 +46,14 @@ binaries, so no system Lua library is needed at build or run time.
 cargo build --release
 ```
 
-Binaries are placed in `target/release/`. The example below uses ports above
-1024, so it needs no root, and plain TCP, so it needs no certificate.
+Binaries are placed in `target/release/`. For a local node, create a `www/`
+directory containing an `index.tmkup` document and the following three config
+files in the project directory. This example uses unprivileged ports and
+plain TCP; certificates are not required.
 
-```bash
-mkdir -p demo/www
-echo '# Hello, TNet' > demo/www/index.tmkup
+`utnp-config.toml`:
 
-cat > demo/utnp-config.toml <<'EOF'
+```toml
 port = 2034
 
 [[protocols]]
@@ -69,21 +69,39 @@ version = ["2.0"]
 default-version = 1
 host = "localhost"
 port = 2081
-EOF
-
-printf 'port = 2100\nroot = "demo/www"\n' > demo/tmutp-config.toml
-printf 'port = 2081\nroot = "demo/www"\n' > demo/tbip-config.toml
-
-./target/release/utnp-server  -c demo/utnp-config.toml  &
-./target/release/tmutp-server -c demo/tmutp-config.toml &
-./target/release/tbip-server  -c demo/tbip-config.toml  &
-sleep 2
-
-./target/release/tcurl -t --utnp-port 2034 tmutp://localhost/
-./target/release/tcurl -t --utnp-port 2034 tbip://localhost/index.tmkup -o demo/copy.tmkup
 ```
 
-Stop the servers with `kill %1 %2 %3`.
+`tmutp-config.toml`:
+
+```toml
+port = 2100
+root = "./www"
+```
+
+`tbip-config.toml`:
+
+```toml
+port = 2081
+root = "./www"
+```
+
+Run each server in a separate terminal, from the project directory:
+
+```bash
+./target/release/utnp-server -c utnp-config.toml
+./target/release/tmutp-server -c tmutp-config.toml
+./target/release/tbip-server -c tbip-config.toml
+```
+
+Once the servers report that they are listening, fetch the document through
+UTNP or download it through TBIP:
+
+```bash
+./target/release/tcurl -t --utnp-port 2034 tmutp://localhost/
+./target/release/tcurl -t --utnp-port 2034 tbip://localhost/index.tmkup -o copy.tmkup
+```
+
+Stop each server with Ctrl+C in its terminal.
 
 > `root`, the TLS paths and `ssh_host_key_path` are resolved against the current
 > directory. A relative `compression_cache` is resolved against the config
@@ -92,6 +110,9 @@ Stop the servers with `kill %1 %2 %3`.
 ----
 
 ## tcurl
+
+The examples below assume the binaries are in `PATH`. When running from the
+project directory, use `./target/release/tcurl` instead of `tcurl`.
 
 ```bash
 tcurl tmutp://example.org/                       # ask UTNP (port 34), then fetch
@@ -104,9 +125,8 @@ tcurl -H 'Accept-Compression: zstd' tbip://example.org/big.txt -o big.txt
 ```
 
 The status line, headers and transport messages go to stderr, the body to stdout
-or to `--output`. When the server is looked up through UTNP, one
-`Resolving ...` line also goes to stdout before the body, so use `-o` if you
-need the exact body. On a terminal, control characters in the body are escaped.
+or to `--output`. UTNP lookup messages also go to stderr, so redirected stdout
+contains only the body. On a terminal, control characters in the body are escaped.
 The exit code is `0` for a 2x status and non-zero otherwise. For a 2x status,
 gzip and zstd bodies are decompressed, and `FILE-SHA256` is verified when the
 whole file was received (`--raw` turns both off). `tcurl` does not ask for
@@ -289,11 +309,25 @@ The log level is set with `RUST_LOG`.
 
 ### Connections
 
-A connection is not closed after a response: it can carry further requests, and
-the server closes it after 15 seconds of silence. A TMUTP or TBIP client should
-read the body by `Content-Length` instead of waiting for end of stream. UTNP
-responses have no length: over TCP or TLS, close the sending side after the
-request and read to the end, as the bundled clients do.
+TMUTP and TBIP connections can carry multiple requests. The server closes an
+idle connection after 15 seconds. Clients should read each response body by
+`Content-Length` instead of waiting for end of stream. With `require_secure`
+enabled, a plain TCP request receives `55` and the connection is closed without
+reading the request body.
+
+UTNP handles one request per TCP/TLS connection or SSH channel. After the
+response, the server closes the TCP/TLS connection or sends EOF and closes the
+SSH channel. Clients read to end of stream; they do not need to half-close the
+sending side first. Closing a UTNP channel does not close the entire SSH session.
+
+### Connection limits
+
+When `max_connections` or `max_connections_per_ip` is reached, TMUTP and TBIP
+attempt to send `42 SERVICE UNAVAILABLE` and close the new connection. This
+best-effort reply is sent before transport negotiation: a TLS or SSH client
+may report a handshake or connection error instead of receiving a protocol
+status. This is separate from the script execution queue described under
+[Script behaviour](#script-behaviour).
 
 ----
 
@@ -310,6 +344,14 @@ ends in `/` means `index.tmkup` in that directory.
 TMUTP sends files as `text/tmkup`. TBIP picks `Content-Type` from the file
 extension and falls back to `application/octet-stream`.
 
+### Ranges and compression
+
+For `GET`, both servers support a single closed byte range, for example
+`Range: bytes=0-99`. An end offset beyond the file is clamped to its last byte.
+Compression is requested with `Accept-Compression: gzip, zstd` (q-values are
+honored) and applied to bodies of at least `compression_minimum` bytes.
+TBIP sends ranges larger than 256 KiB uncompressed.
+
 ----
 
 ## Status codes
@@ -319,13 +361,13 @@ extension and falls back to `application/octet-stream`.
 | 20 | OK |
 | 21 | Moved (see `Location`) |
 | 22 | OK, empty |
-| 23 | Multiple choices (TMUTP only, returned by scripts) |
+| 23 | Multiple choices |
 | 30 | Bad request |
 | 31 | Not found |
 | 32 | Forbidden |
 | 40 | Server error |
-| 41 | Not implemented (TMUTP only, returned by scripts) |
-| 42 | Service unavailable (connection limit or no free script slot) |
+| 41 | Not implemented |
+| 42 | Service unavailable |
 | 50 | Method not allowed |
 | 51 | Version not supported |
 | 52 | Invalid range |
@@ -333,14 +375,17 @@ extension and falls back to `application/octet-stream`.
 | 54 | Unsupported range |
 | 55 | Secure transport required |
 
-These codes are used by TMUTP and TBIP; UTNP reports errors as text
-(`UTNP/2.0 ERROR ...`).
+In this implementation, TMUTP and TBIP share the codes listed above, except
+`23` and `41`, which are supported only by TMUTP. Scripts may return any status
+recognized by their server. An unrecognized status within 20–55 is replaced with
+`50 METHOD NOT ALLOWED`; a number outside that range is a script error (`40`).
 
-Ranges are single and closed, for `GET`: `Range: bytes=0-99`; an end past the
-file is cut to its size. Compression is requested with
-`Accept-Compression: gzip, zstd` (q-values are honored) and applied to bodies of
-at least `compression_minimum` bytes. TBIP sends ranges larger than 256 KiB
-uncompressed.
+The servers generate `42` for connection admission limits or a timeout while
+waiting for a script execution slot. A script may also return `42` for an
+application-specific reason; the status is not restricted to these two cases.
+
+UTNP uses text responses such as `UTNP/2.0 ERROR ...` instead of these
+numeric status codes.
 
 ----
 
@@ -358,8 +403,9 @@ no script matches. Scripting is off unless `scripting.enabled = true`.
 
 ### Handler signature
 
-Every script must define `handle(request)` that returns a response (a Lua table
-or a Rhai object map).
+Every script must define `handle(request)`. It can return a response (a Lua
+table or a Rhai object map), or `nil` / `()` for `22 OK EMPTY`. An empty return
+does not fall back to serving a static file.
 
 `request` fields:
 
@@ -373,7 +419,7 @@ or a Rhai object map).
 | `form` | map | The body of a TMUTP `POST` parsed as `application/x-www-form-urlencoded`, whatever its `Content-Type` is (empty for TBIP) |
 | `headers` | map | Request headers (lower-case keys) |
 
-Response fields:
+Response fields (when returning a table or object map):
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -532,91 +578,196 @@ GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 ## Русская версия
 
-**TNet Tools: всё, чтобы поднять узел TNet и ходить по нему.** Клиент
-спрашивает у сервера UTNP, где находится нужный протокол, а затем обращается к
-серверу TMUTP за документами или к серверу TBIP за файлами. Каждый сервер
-принимает обычный TCP, TLS и SSH на одном порту.
+**TNet Tools — серверы и консольные клиенты для сети TNet.**
+UTNP позволяет узнать адрес сервиса, TMUTP служит для передачи документов
+TMkUp и обработки форм, а TBIP — для передачи файлов. Каждый сервер
+поддерживает обычный TCP, TLS и SSH на одном порту; TLS и SSH необходимо
+включить в конфигурации.
 
-| Программа | Обычный порт | Назначение |
-|-----------|--------------|------------|
-| `utnp-server` | 34 | Обнаружение протоколов: отдаёт хост и порт |
-| `tmutp-server` | 100 | Документы TMkUp и формы, скрипты Lua/Rhai |
-| `tbip-server` | 81 | Бинарные файлы (картинки, звук, видео), скрипты Lua/Rhai |
-| `tcurl` | - | Загружает адреса `tmutp://` и `tbip://`, находит сервер через UTNP |
-| `utnp-client` | - | Запросы к UTNP (`list`, `explore`, `negotiate`) |
+| Программа | Стандартный порт | Назначение |
+|-----------|------------------|------------|
+| `utnp-server` | 34 | Обнаружение сервисов и согласование версий протоколов |
+| `tmutp-server` | 100 | Передача документов TMkUp, обработка форм и выполнение скриптов Lua/Rhai |
+| `tbip-server` | 81 | Передача файлов и выполнение скриптов Lua/Rhai |
+| `tcurl` | — | Загрузка ресурсов по адресам `tmutp://` и `tbip://`, в том числе через UTNP |
+| `utnp-client` | — | Выполнение запросов `list`, `explore` и `negotiate` к серверу UTNP |
 
-### Быстрый старт
+### Сборка и первый запуск
 
-Нужны Rust 1.89+, компилятор C и `make` (в Debian и Ubuntu:
-`build-essential`). LuaJIT встроен (`vendored`) в бинарники TMUTP и TBIP,
-поэтому системная библиотека Lua не нужна ни при сборке, ни при запуске. Соберите проект командой
-`cargo build --release` и выполните команды из раздела
-[Quick start](#quick-start): они поднимают все три сервера на портах выше 1024
-без сертификатов.
-
-### tcurl
+Для сборки нужны Rust 1.89 или новее, компилятор C и `make`.
+LuaJIT собирается вместе с проектом, поэтому отдельно устанавливать
+библиотеку Lua не требуется.
 
 ```bash
-tcurl tmutp://example.org/                       # спросить UTNP (порт 34) и загрузить
-tcurl tmutp://example.org:u2034/                 # UTNP на порту 2034
-tcurl tmutp://example.org:2100/                  # без UTNP, напрямую
-tcurl tbip://example.org/photo.png -o photo.png  # скачать файл
+cargo build --release
+```
+
+Исполняемые файлы появятся в `target/release/`.
+
+В разделе [Quick start](#quick-start) приведены три файла конфигурации
+для локального узла и команды запуска серверов. Создайте каталог `www/`
+с документом `index.tmkup`, сохраните конфигурацию в каталоге проекта
+и запускайте каждый сервер из этого каталога в отдельном терминале.
+В примере используются порты выше 1024 и обычный TCP: права администратора
+и сертификаты не нужны. Для остановки сервера нажмите Ctrl+C в его терминале.
+
+### Загрузка ресурсов через tcurl
+
+В примерах ниже предполагается, что исполняемые файлы доступны через `PATH`.
+Для запуска из каталога проекта используйте `./target/release/tcurl`.
+
+```bash
+tcurl tmutp://example.org/                       # Найти сервис через UTNP и загрузить документ
+tcurl tmutp://example.org:u2034/                 # Обратиться к UTNP на порту 2034
+tcurl tmutp://example.org:2100/                  # Подключиться к сервису напрямую
+tcurl tbip://example.org/photo.png -o photo.png  # Сохранить файл
 tcurl --post -d 'name=bob' tmutp://example.org/form
 ```
 
-По умолчанию используется TLS, и при неудаче `tcurl` **не** переходит на
-открытый TCP. Для TCP есть `-t`, для своего сертификата `--ca-cert`, для SSH
-`-s` (ключ сервера должен быть в `~/.ssh/known_hosts`). С `-s` переход на TLS
-происходит, только если в соединении отказано, а после других сбоев SSH лишь с
-`--allow-insecure-fallback`.
+По умолчанию `tcurl` использует TLS. Для обычного TCP укажите `-t`,
+для SSH — `-s`. Дополнительный доверенный сертификат можно передать
+через `--ca-cert`; ключ SSH-сервера должен находиться в
+`~/.ssh/known_hosts`.
 
-Без `-t` и `-i` запись протокола в конфиге UTNP должна объявлять нужный
-транспорт (`security = ["tls", "ssh"]`). Статус и заголовки выводятся в stderr,
-тело в stdout, но при поиске через UTNP перед телом в stdout попадает ещё строка
-`Resolving ...`: если нужно точное тело, используйте `-o`. Код выхода `0` только
-для статусов 2x. Все ключи описаны в [таблице выше](#tcurl) и в `tcurl --help`.
+Переход на незащищённый TCP по умолчанию запрещён. Параметр
+`--allow-insecure-fallback` разрешает такой переход в предусмотренных
+клиентом случаях; он не отменяет проверку доверия к SSH-ключу.
 
-`utnp-client` по умолчанию тоже использует TLS (`-s` для SSH, `--v1` для
-UTNP/1.0 по открытому TCP).
+При подключении через UTNP запись сервиса должна объявлять выбранный
+защищённый транспорт, например `security = ["tls", "ssh"]`.
+Параметр `-i` отключает эту проверку объявления транспорта.
 
-### Настройка и запуск
+Строка статуса, заголовки и диагностические сообщения, включая поиск
+сервиса через UTNP, выводятся в stderr. Тело ответа выводится в stdout
+или сохраняется в файл через `-o`. При перенаправлении stdout содержит
+только тело ответа. Код завершения `0` означает ответ со статусом 2x.
 
-- Конфиг задаётся ключом `-c`; ключи описаны в разделе
-  [Configuration](#configuration).
-- В конфиге UTNP `version` это список, а `default-version` это номер версии в
-  нём, начиная с 1.
-- По умолчанию серверы слушают только `127.0.0.1`. Чтобы принимать соединения
-  снаружи, укажите `bind_address = "0.0.0.0"`.
-- `root`, пути к сертификатам и ключам считаются от текущего каталога, а
-  относительный `compression_cache` от каталога конфига. Кэш не должен лежать
-  внутри `root`, и при включённом кэше у сервера должно быть право создать этот
-  каталог.
-- Приватные ключи не должны быть доступны группе и остальным (`chmod 600`),
-  иначе сервер не запустится (если не задано `strict_key_permissions = false`).
-- Клиенты протоколов 1.0 принимаются только при `support_first_version = true`.
-- По SIGINT и SIGTERM сервер перестаёт принимать соединения и до 15 секунд ждёт
-  завершения активных. `docker stop` по умолчанию ждёт лишь 10 секунд, поэтому
-  используйте `docker stop -t 20`.
-- После ответа соединение не закрывается: сервер закрывает его после 15 секунд
-  тишины. Клиент TMUTP и TBIP должен читать тело по `Content-Length`.
-- Скрытые файлы и каталоги (с точки), а также `*.toml`, `*.pem`, `*.key` не
-  отдаются (`31`), исходники скриптов тоже (`32`).
+Полный список параметров приведён в [английском разделе tcurl](#tcurl)
+и доступен по команде `tcurl --help`.
 
-### Скрипты и безопасность
+### Запросы к UTNP
 
-Скрипты Lua и Rhai лежат в каталоге `root` и включаются через
-`scripting.enabled = true`; формат запроса и ответа, коды статусов и ограничения
-описаны в разделах [Scripting](#scripting) и [Status codes](#status-codes).
-Ограничены время и число одновременных скриптов, память Lua и число операций и
-размеры данных Rhai. Скрипты Lua выполняются на LuaJIT (диалект Lua 5.1): в них
-нет `io`, `require`, `load`, `jit`, `ffi`, `utf8`, `getfenv`, `setfenv` и
-`string.dump`, а также операторов `//` и побитовых — все числа это double.
-Это защита от ошибок:
-скрипты считаются доверенным кодом владельца сервера, и читать они могут любой
-файл внутри `root`.
+`utnp-client` позволяет получить список сервисов, запросить сведения
+о других узлах или согласовать версию конкретного протокола:
 
-SSH пускает любого клиента: он шифрует канал, но не проверяет, кто подключился.
-Запросы с заголовком `Transfer-Encoding` отклоняются.
+```bash
+utnp-client -H example.org list
+utnp-client -H example.org negotiate tmutp --versions 2.0
+utnp-client -H example.org explore
+```
 
-История изменений и то, что может сломаться при обновлении:
+По умолчанию используется TLS. Ключ `-s` выбирает SSH, а `--v1` —
+UTNP/1.0 по обычному TCP. В версии 1.0 команда `explore` недоступна.
+
+### Конфигурация
+
+Каждый сервер читает свой TOML-файл. Путь задаётся параметром
+`-c` или `--config`. Примеры и описание параметров приведены
+в разделе [Configuration](#configuration).
+
+- В записи сервиса UTNP параметр `version` содержит список версий.
+  `default-version` задаёт позицию версии по умолчанию в этом списке,
+  начиная с 1.
+- По умолчанию сервер слушает `127.0.0.1`. Для подключения с других
+  машин задайте подходящий `bind_address`; значение `0.0.0.0`
+  включает прослушивание всех IPv4-интерфейсов.
+- Относительные пути `root`, сертификатов и ключей отсчитываются
+  от рабочего каталога процесса.
+- Относительный путь `compression_cache` отсчитывается от каталога
+  конфигурационного файла. Кэш нельзя размещать внутри `root`.
+- При стандартной настройке `strict_key_permissions = true`
+  приватные ключи не должны быть доступны группе и другим
+  пользователям. Подходящие права можно установить командой
+  `chmod 600`.
+- Поддержка клиентов версии 1.0 включается параметром
+  `support_first_version = true`.
+
+### Соединения и остановка сервера
+
+TMUTP и TBIP допускают несколько запросов в одном соединении.
+Клиент должен определять длину тела по `Content-Length`,
+а не ждать закрытия соединения. При отсутствии новых запросов
+сервер закрывает соединение после 15 секунд ожидания.
+
+Если включён `require_secure`, запрос по обычному TCP получает
+статус `55`, после чего соединение закрывается. Тело запроса
+при этом не читается.
+
+UTNP обрабатывает один запрос на TCP/TLS-соединение или SSH-канал.
+После ответа сервер закрывает соединение либо отправляет EOF
+и закрывает SSH-канал. Клиент читает ответ до конца потока;
+предварительно закрывать свою сторону отправки не требуется.
+Закрытие канала UTNP не означает закрытие всей SSH-сессии.
+
+При достижении `max_connections` или `max_connections_per_ip` серверы TMUTP
+и TBIP пытаются отправить `42 SERVICE UNAVAILABLE` и закрывают новое
+соединение. Ответ отправляется до согласования транспорта, его доставка
+не гарантируется: клиент TLS или SSH может получить ошибку установления
+соединения вместо статуса протокола.
+
+По SIGINT или SIGTERM сервер прекращает принимать новые соединения
+и даёт активным до 15 секунд на завершение. Для Docker используйте
+`docker stop -t 20`, чтобы стандартный десятисекундный таймаут
+Docker не прервал этот процесс раньше времени.
+
+### Статические файлы
+
+Файлы выдаются из каталога `root`, если запрос не обработан скриптом.
+Для пути, оканчивающегося на `/`, используется `index.tmkup`.
+
+Скрытые файлы и каталоги, а также файлы `*.toml`, `*.pem` и `*.key`
+возвращают статус `31`. Исходники скриптов не выдаются и возвращают
+`32`. Выход за пределы `root`, в том числе через символическую
+ссылку, запрещён.
+
+TMUTP выдаёт статические файлы с типом `text/tmkup`.
+TBIP определяет тип по расширению файла; если тип неизвестен,
+используется `application/octet-stream`.
+
+### Скрипты
+
+Скрипты Lua и Rhai находятся внутри `root`. Для их выполнения
+необходимо включить `scripting.enabled = true`.
+
+Для запроса `/submit` сервер ищет `submit.script.lua` или
+`submit.script.rhai` в порядке, заданном `scripting.order`.
+Если подходящий скрипт найден, он обрабатывает запрос.
+В противном случае сервер пытается выдать статический файл.
+
+Скрипт должен определить функцию `handle(request)`. Она возвращает ответ
+либо `nil` в Lua / `()` в Rhai для статуса `22 OK EMPTY`. Пустой результат
+не приводит к выдаче статического файла. Поля запроса,
+формат ответа, вспомогательные функции и примеры описаны
+в разделе [Scripting](#scripting), а значения статусов —
+в [Status codes](#status-codes).
+
+Ошибка выполнения или таймаут скрипта приводят к статусу `40`;
+подробности записываются в журнал сервера. Если за время
+`scripting.queue_timeout_ms` не освободился слот выполнения,
+возвращается `42`. Сам скрипт также может вернуть `42` по причинам,
+связанным с логикой приложения.
+
+Ограничиваются время выполнения и количество одновременно
+работающих скриптов. Для Lua также ограничивается память,
+а для Rhai — количество операций и размеры строк и коллекций.
+
+Lua работает на LuaJIT с диалектом Lua 5.1. Библиотеки `io`,
+`jit`, `ffi` и `utf8`, функции `require`, `load`, `getfenv`,
+`setfenv` и `string.dump` недоступны. Операторы `//`
+и побитовые операторы из более новых версий Lua не поддерживаются.
+
+### Безопасность
+
+SSH шифрует соединение, но сервер принимает клиентов без проверки
+их личности: используется метод аутентификации `none`.
+
+Запросы с заголовком `Transfer-Encoding` отклоняются со статусом `30`.
+
+Скрипты считаются доверенным кодом владельца сервера. Ограничения
+движков защищают от ошибок и чрезмерного расхода ресурсов,
+но не предназначены для безопасного выполнения враждебного кода.
+Через файловые функции скрипт может читать файлы внутри `root`,
+включая те, которые запрещено выдавать как статические ресурсы.
+
+История изменений и сведения о совместимости:
 [CHANGELOG.md](CHANGELOG.md). Лицензия: GPL-3.0-or-later.

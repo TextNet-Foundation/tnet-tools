@@ -102,6 +102,57 @@ async fn shutdown_drains_active_connections() {
 	);
 }
 
+#[tokio::test]
+async fn forced_shutdown_waits_for_outer_connection_drop() {
+	use std::sync::atomic::{AtomicBool, Ordering};
+	struct Dropped(Arc<AtomicBool>);
+	impl Drop for Dropped {
+		fn drop(&mut self) {
+			self.0.store(true, Ordering::SeqCst);
+		}
+	}
+
+	tokio::time::timeout(Duration::from_secs(18), async {
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		let entered = Arc::new(tokio::sync::Notify::new());
+		let dropped = Arc::new(AtomicBool::new(false));
+		let server = async {
+			serve_until(
+				listener,
+				&ServerLimits::default(),
+				b"",
+				|stream, _| {
+					let entered = entered.clone();
+					let dropped = dropped.clone();
+					async move {
+						let _stream = stream;
+						let _dropped = Dropped(dropped);
+						entered.notify_one();
+						std::future::pending::<()>().await;
+						Ok(())
+					}
+				},
+				entered.notified(),
+			)
+			.await
+			.unwrap();
+			// Check before another await can let the aborted task run.
+			assert!(
+				dropped.load(Ordering::SeqCst),
+				"serve_until must drain aborted outer tasks before returning"
+			);
+		};
+		let client = async {
+			let mut stream = TcpStream::connect(addr).await.unwrap();
+			assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+		};
+		tokio::join!(server, client);
+	})
+	.await
+	.expect("forced shutdown must terminate");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sigterm_requests_shutdown() {

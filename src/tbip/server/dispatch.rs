@@ -1,6 +1,6 @@
 use super::ssh::{RequestHandler, SshHandler};
 use super::stream::{MAX_REQUEST_BODY, serve_stream};
-use crate::common::conn::{TLS_HANDSHAKE, Transport, sniff_transport};
+use crate::common::conn::{TLS_HANDSHAKE, Transport, run_ssh, sniff_transport};
 use crate::config::AppState;
 use crate::handler::request::process_request;
 use anyhow::Context;
@@ -36,10 +36,10 @@ pub async fn dispatch_connection(
 			let process: RequestHandler<AppState> =
 				Arc::new(|req, st| Box::pin(async move { process_request(&req, &st).await }));
 
-			let handler = SshHandler::new(state, process, MAX_REQUEST_BODY);
-
-			let session = russh::server::run_stream(config, stream, handler).await?;
-			session.await?;
+			run_ssh(config, stream, |cancelled| {
+				SshHandler::new(state, process, MAX_REQUEST_BODY, cancelled)
+			})
+			.await?;
 		}
 
 		Transport::Plain => {

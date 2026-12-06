@@ -1,5 +1,5 @@
 use crate::config::AppState;
-use crate::conn::{MAX_SSH_CHANNELS, TLS_HANDSHAKE, Transport, sniff_transport};
+use crate::conn::{MAX_SSH_CHANNELS, TLS_HANDSHAKE, Transport, run_ssh, sniff_transport};
 use crate::protocol::{self, FrameStatus, Framer};
 use crate::server::stream;
 use anyhow::{Context, Result, anyhow};
@@ -7,6 +7,10 @@ use std::net::SocketAddr;
 use tokio::net::TcpStream;
 use tokio::time;
 use tokio_rustls::TlsAcceptor;
+
+#[cfg(test)]
+#[path = "utnp_close_tests.rs"]
+mod utnp_close_tests;
 
 pub async fn dispatch_connection(
 	stream: TcpStream,
@@ -33,13 +37,11 @@ pub async fn dispatch_connection(
 			let config =
 				ssh_config.ok_or_else(|| anyhow!("SSH handshake received but SSH is disabled"))?;
 
-			let handler = SshHandler {
+			run_ssh(config, stream, |_| SshHandler {
 				state,
 				buffers: std::collections::HashMap::new(),
-			};
-
-			let session = russh::server::run_stream(config, stream, handler).await?;
-			session.await?;
+			})
+			.await?;
 		}
 
 		Transport::Plain => {
@@ -133,24 +135,26 @@ impl Handler for SshHandler {
 
 		channel_buffer.data.extend_from_slice(data);
 
-		loop {
-			match channel_buffer.framer.poll(&channel_buffer.data) {
-				FrameStatus::Complete(length) => {
-					let frame: Vec<u8> = channel_buffer.data.drain(..length).collect();
-					channel_buffer.framer.reset();
+		match channel_buffer.framer.poll(&channel_buffer.data) {
+			FrameStatus::Complete(length) => {
+				let frame: Vec<u8> = channel_buffer.data.drain(..length).collect();
+				channel_buffer.framer.reset();
 
-					let response = protocol::process_request(&frame, &self.state);
-					session.data(channel, Bytes::from(response))?;
-				}
-				FrameStatus::Incomplete => return Ok(()),
-				FrameStatus::Invalid(reason) => {
-					let response = protocol::error_response("2.0", reason);
+				let response = protocol::process_request(&frame, &self.state);
+				session.data(channel, Bytes::from(response))?;
+				self.buffers.remove(&channel);
+				session.eof(channel)?;
+				session.close(channel)?;
+				Ok(())
+			}
+			FrameStatus::Incomplete => Ok(()),
+			FrameStatus::Invalid(reason) => {
+				let response = protocol::error_response("2.0", reason);
 
-					session.data(channel, Bytes::from(response))?;
-					self.buffers.remove(&channel);
-					session.close(channel)?;
-					return Ok(());
-				}
+				session.data(channel, Bytes::from(response))?;
+				self.buffers.remove(&channel);
+				session.close(channel)?;
+				Ok(())
 			}
 		}
 	}
